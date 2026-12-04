@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32-S3 업로더</title>
+<style>
+body{font-family:sans-serif;background:#111;color:#eee;padding:16px;max-width:600px;margin:auto}
+input,button{font-size:16px;margin:6px 0;padding:10px;width:100%;box-sizing:border-box}
+progress{width:100%}
+pre{background:#000;padding:10px;height:260px;overflow:auto;font-size:12px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<h2>ESP32-S3 업로더</h2>
+<label>BIN 파일</label>
+<input type="file" id="file" accept=".bin">
+<label>주소 (merged.bin은 0x0, 앱 bin만이면 0x10000)</label>
+<input id="addr" value="0x0">
+<label><input type="checkbox" id="erase" style="width:auto"> 전체 지우기</label>
+<button id="btn">연결하고 업로드</button>
+<progress id="bar" value="0" max="100"></progress>
+<pre id="log"></pre>
+
+<script type="module">
+import { ESPLoader, Transport } from "https://unpkg.com/esptool-js@0.4.5/bundle.js";
+import { serial as usbSerial } from "https://cdn.jsdelivr.net/npm/web-serial-polyfill@1.0.15/+esm";
+
+const $ = id => document.getElementById(id);
+const log = s => { $("log").textContent += s; $("log").scrollTop = $("log").scrollHeight; };
+const terminal = { clean(){ $("log").textContent=""; }, writeLine(s){ log(s+"\n"); }, write(s){ log(s); } };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+$("btn").onclick = async () => {
+  let transport;
+  $("btn").disabled = true;
+  $("bar").value = 0;
+  try {
+    const file = $("file").files[0];
+    if (!file) throw new Error("BIN 파일을 선택하세요");
+    const address = Number($("addr").value);
+    if (!Number.isInteger(address) || address < 0) throw new Error("주소가 잘못됐어요");
+
+    const android = /Android/i.test(navigator.userAgent);
+    const api = android && navigator.usb ? usbSerial : navigator.serial;
+    if (!api) throw new Error("Chrome 또는 Edge에서 열어주세요");
+
+    const port = await api.requestPort();
+    if (!port.getInfo) port.getInfo = () => ({
+      usbVendorId: port.device_?.vendorId,
+      usbProductId: port.device_?.productId
+    });
+
+    transport = new Transport(port, true);
+    const loader = new ESPLoader({ transport, baudrate: 115200, terminal });
+    const chip = await loader.main();
+    log("칩: " + chip + "\n");
+    if (!chip.includes("ESP32-S3")) throw new Error("ESP32-S3가 아니에요");
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let data = "";
+    for (let i = 0; i < bytes.length; i += 0x8000)
+      data += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+
+    await loader.writeFlash({
+      fileArray: [{ data, address }],
+      flashSize: "keep", flashMode: "keep", flashFreq: "keep",
+      eraseAll: $("erase").checked,
+      compress: true,
+      reportProgress: (i, written, total) => $("bar").value = written / total * 100
+    });
+
+    await transport.setRTS(true);
+    await sleep(100);
+    await transport.setRTS(false);
+    log("\n✅ 업로드 완료! 재시작 안 되면 RST 버튼을 누르세요.\n");
+  } catch (e) {
+    log("\n❌ 오류: " + e.message + "\n");
+  } finally {
+    try { await transport?.disconnect(); } catch {}
+    $("btn").disabled = false;
+  }
+};
+</script>
+</body>
+</html>
